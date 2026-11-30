@@ -20,12 +20,13 @@ const handleLogin = async (code: string, sessionContext: SessionContext) => {
 
     const email = normalizeEmail(payload.email);
     const name = payload.name ?? email;
+    const pictureUrl = payload.picture ?? null;
 
     // Platform user creation or retrieval
     const user = await prisma.user.upsert({
         where: { email },
-        update: {},
-        create: { email, name }
+        update: { pictureUrl },
+        create: { email, name, pictureUrl }
     });
 
     const expiresAt = new Date(Date.now() + 12 * 60 * 60 * 1000);

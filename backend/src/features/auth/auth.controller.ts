@@ -87,6 +87,7 @@ const getMeController = asyncHandler(async (req: Request, res: Response) => {
             participantId: membership.id,
             name: membership.user.name,
             email: membership.user.email,
+            pictureUrl: membership.user.pictureUrl ?? null,
             role: membership.role,
             pending: false
         }
@@ -115,6 +116,7 @@ const getPlatformMeController = asyncHandler(async (req: Request, res: Response)
             id: session.user.id,
             name: session.user.name,
             email: session.user.email,
+            pictureUrl: session.user.pictureUrl ?? null,
             platformRole: session.user.platformRole ?? null,
         }
     });
