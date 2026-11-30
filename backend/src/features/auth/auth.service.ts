@@ -25,7 +25,7 @@ const handleLogin = async (code: string, sessionContext: SessionContext) => {
     // Platform user creation or retrieval
     const user = await prisma.user.upsert({
         where: { email },
-        update: { pictureUrl },
+        update: pictureUrl ? { pictureUrl } : {},
         create: { email, name, pictureUrl }
     });
 
