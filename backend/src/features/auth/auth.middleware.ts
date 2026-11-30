@@ -48,6 +48,11 @@ const authMid = asyncHandler(async (req: Request, res: Response, next: NextFunct
     const participant = user.participants[0];
 
     if (participant) {
+        const isStaff = user.platformRole === "admin" || participant.role === "moderator";
+        if (participant.contest.isHidden && !isStaff) {
+            throw new ApiError(404, "Contest not found.");
+        }
+
         // 1. Instant Ban Check: Disqualified users are rejected immediately
         if (participant.disqualifiedAt) {
             throw new ApiError(403, "You have been disqualified from this contest.");
@@ -78,7 +83,7 @@ const authMid = asyncHandler(async (req: Request, res: Response, next: NextFunct
         where: { slug }
     });
 
-    if (!contest) {
+    if (!contest || (contest.isHidden && user.platformRole !== "admin")) {
         throw new ApiError(404, "Contest not found.");
     }
 

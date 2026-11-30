@@ -12,6 +12,7 @@ const getContestDetails = async (contestId: string) => {
             startsAt: true,
             endsAt: true,
             leaderboardPublished: true,
+            isHidden: true,
             accessType: true
         }
     });

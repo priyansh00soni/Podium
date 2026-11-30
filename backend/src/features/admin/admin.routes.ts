@@ -5,6 +5,7 @@ import {
     getContestDetailController,
     createContestController,
     updateContestController,
+    deleteContestController,
     assignModeratorController,
     removeModeratorController,
     getStatsController
@@ -19,6 +20,7 @@ router.get("/contests", listContestsController);
 router.post("/contests", createContestController);
 router.get("/contests/:id", getContestDetailController);
 router.patch("/contests/:id", updateContestController);
+router.delete("/contests/:id", deleteContestController);
 
 router.post("/contests/:id/moderators", assignModeratorController);
 router.delete("/contests/:id/moderators/:userId", removeModeratorController);

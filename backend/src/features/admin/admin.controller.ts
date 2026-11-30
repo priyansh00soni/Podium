@@ -6,6 +6,7 @@ import {
     getAdminContestDetail,
     createContest,
     updateContest,
+    deleteContest,
     assignModerator,
     removeModerator,
     getPlatformStats
@@ -24,7 +25,7 @@ export const getContestDetailController = asyncHandler(async (req: Request, res:
 
 export const createContestController = asyncHandler(async (req: Request, res: Response) => {
     const adminUser = req.adminUser!;
-    const { slug, title, description, startsAt, endsAt, leaderboardPublished, accessType } = req.body;
+    const { slug, title, description, startsAt, endsAt, leaderboardPublished, isHidden, accessType } = req.body;
 
     if (!slug || !title || !startsAt || !endsAt) {
         throw new ApiError(400, "Missing required fields: slug, title, startsAt, endsAt are required.");
@@ -37,6 +38,7 @@ export const createContestController = asyncHandler(async (req: Request, res: Re
         startsAt,
         endsAt,
         leaderboardPublished,
+        isHidden,
         accessType,
     });
 
@@ -46,7 +48,7 @@ export const createContestController = asyncHandler(async (req: Request, res: Re
 export const updateContestController = asyncHandler(async (req: Request, res: Response) => {
     const adminUser = req.adminUser!;
     const contestId = String(req.params.id);
-    const { title, description, startsAt, endsAt, leaderboardPublished, accessType } = req.body;
+    const { title, description, startsAt, endsAt, leaderboardPublished, isHidden, accessType } = req.body;
 
     const contest = await updateContest(adminUser.id, contestId, {
         title,
@@ -54,10 +56,17 @@ export const updateContestController = asyncHandler(async (req: Request, res: Re
         startsAt,
         endsAt,
         leaderboardPublished,
+        isHidden,
         accessType,
     });
 
     return res.status(200).json({ success: true, data: contest });
+});
+
+export const deleteContestController = asyncHandler(async (req: Request, res: Response) => {
+    const contestId = String(req.params.id);
+    const result = await deleteContest(contestId);
+    return res.status(200).json({ success: true, data: result });
 });
 
 export const assignModeratorController = asyncHandler(async (req: Request, res: Response) => {

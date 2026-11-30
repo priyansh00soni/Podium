@@ -13,6 +13,7 @@ export const listAllContests = async () => {
             startsAt: true,
             endsAt: true,
             leaderboardPublished: true,
+            isHidden: true,
             accessType: true,
             createdAt: true,
             _count: {
@@ -82,6 +83,7 @@ export const createContest = async (
         startsAt: string | Date;
         endsAt: string | Date;
         leaderboardPublished?: boolean;
+        isHidden?: boolean;
         accessType?: "invite_only" | "open";
     }
 ) => {
@@ -116,6 +118,7 @@ export const createContest = async (
             startsAt,
             endsAt,
             leaderboardPublished: Boolean(data.leaderboardPublished),
+            isHidden: Boolean(data.isHidden),
             accessType,
         }
     });
@@ -149,6 +152,7 @@ export const updateContest = async (
         startsAt?: string | Date;
         endsAt?: string | Date;
         leaderboardPublished?: boolean;
+        isHidden?: boolean;
         accessType?: "invite_only" | "open";
     }
 ) => {
@@ -164,6 +168,7 @@ export const updateContest = async (
     if (data.title !== undefined) updatePayload.title = data.title.trim();
     if (data.description !== undefined) updatePayload.description = data.description.trim() || null;
     if (data.leaderboardPublished !== undefined) updatePayload.leaderboardPublished = Boolean(data.leaderboardPublished);
+    if (data.isHidden !== undefined) updatePayload.isHidden = Boolean(data.isHidden);
     if (data.accessType !== undefined) updatePayload.accessType = data.accessType === "open" ? "open" : "invite_only";
 
     // Schedule guardrails:
@@ -207,6 +212,31 @@ export const updateContest = async (
     });
 
     return updated;
+};
+
+export const deleteContest = async (contestId: string) => {
+    const contest = await prisma.contest.findFirst({
+        where: { OR: [{ id: contestId }, { slug: contestId.toLowerCase() }] },
+        select: { id: true, slug: true, title: true }
+    });
+
+    if (!contest) throw new ApiError(404, "Contest not found.");
+
+    await prisma.$transaction(async (tx) => {
+        // Delete in reverse dependency order since schema relations use onDelete: Restrict
+        await tx.event.deleteMany({ where: { contestId: contest.id } });
+        await tx.point.deleteMany({ where: { contestId: contest.id } });
+        await tx.submission.deleteMany({ where: { contestId: contest.id } });
+        await tx.testCase.deleteMany({ where: { problem: { contestId: contest.id } } });
+        await tx.problem.deleteMany({ where: { contestId: contest.id } });
+        await tx.broadcast.deleteMany({ where: { contestId: contest.id } });
+        await tx.allowedEmail.deleteMany({ where: { contestId: contest.id } });
+        await tx.contestParticipant.deleteMany({ where: { contestId: contest.id } });
+        await tx.session.updateMany({ where: { contestId: contest.id }, data: { contestId: null } });
+        await tx.contest.delete({ where: { id: contest.id } });
+    });
+
+    return contest;
 };
 
 export const addAllowedEmails = async (

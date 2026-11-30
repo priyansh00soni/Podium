@@ -98,6 +98,7 @@ model Contest {
   startsAt             DateTime
   endsAt               DateTime
   leaderboardPublished Boolean           @default(false)
+  isHidden             Boolean           @default(false)
   accessType           ContestAccessType @default(invite_only)
   createdAt            DateTime          @default(now())
 
