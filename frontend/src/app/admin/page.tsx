@@ -14,8 +14,7 @@ import {
   getAdminContestDetail,
   createAdminContest,
   updateAdminContest,
-  addAdminAllowedEmails,
-  removeAdminAllowedEmail,
+  deleteAdminContest,
   assignAdminModerator,
   removeAdminModerator,
   getAdminStats,
@@ -26,7 +25,32 @@ import {
   ApiRequestError,
 } from "@/lib/api";
 
-type Tab = "contests" | "whitelist" | "moderators" | "health";
+type Tab = "contests" | "moderators" | "health";
+
+function toLocalDatetimeString(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const year = d.getFullYear();
+  const month = pad(d.getMonth() + 1);
+  const day = pad(d.getDate());
+  const hours = pad(d.getHours());
+  const minutes = pad(d.getMinutes());
+  return `${year}-${month}-${day}T${hours}:${minutes}`;
+}
+
+function formatDuration(startStr: string, endStr: string): string | null {
+  if (!startStr || !endStr) return null;
+  const start = new Date(startStr).getTime();
+  const end = new Date(endStr).getTime();
+  if (isNaN(start) || isNaN(end)) return null;
+  const diffMs = end - start;
+  if (diffMs <= 0) return "⚠️ End time must be after start time";
+  const diffMins = Math.round(diffMs / (60 * 1000));
+  const hrs = Math.floor(diffMins / 60);
+  const mins = diffMins % 60;
+  if (hrs > 0 && mins > 0) return `Duration: ${hrs}h ${mins}m`;
+  if (hrs > 0) return `Duration: ${hrs} hour${hrs > 1 ? "s" : ""}`;
+  return `Duration: ${mins} minutes`;
+}
 
 export default function SuperAdminPage() {
   const { showToast } = useToast();
@@ -44,6 +68,7 @@ export default function SuperAdminPage() {
   const [newStartsAt, setNewStartsAt] = useState("");
   const [newEndsAt, setNewEndsAt] = useState("");
   const [newPublishBoard, setNewPublishBoard] = useState(false);
+  const [newIsHidden, setNewIsHidden] = useState(false);
   const [newAccessType, setNewAccessType] = useState<"invite_only" | "open">("invite_only");
   const [creatingContest, setCreatingContest] = useState(false);
 
@@ -53,18 +78,20 @@ export default function SuperAdminPage() {
   const [editDesc, setEditDesc] = useState("");
   const [editEndsAt, setEditEndsAt] = useState("");
   const [editPublishBoard, setEditPublishBoard] = useState(false);
+  const [editIsHidden, setEditIsHidden] = useState(false);
   const [editAccessType, setEditAccessType] = useState<"invite_only" | "open">("invite_only");
   const [savingEdit, setSavingEdit] = useState(false);
+  const [togglingHideId, setTogglingHideId] = useState<string | null>(null);
 
-  // Selected Contest for Whitelist & Moderators tabs
+  // Delete Contest Modal State
+  const [deletingContest, setDeletingContest] = useState<AdminContestSummary | null>(null);
+  const [deleteConfirmSlug, setDeleteConfirmSlug] = useState("");
+  const [isDeletingContest, setIsDeletingContest] = useState(false);
+
+  // Selected Contest for Moderators tab
   const [selectedContestId, setSelectedContestId] = useState<string>("");
   const [contestDetail, setContestDetail] = useState<AdminContestDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
-
-  // Whitelist input state
-  const [emailInput, setEmailInput] = useState("");
-  const [whitelistSearch, setWhitelistSearch] = useState("");
-  const [addingEmails, setAddingEmails] = useState(false);
 
   // Moderator input state
   const [modEmailInput, setModEmailInput] = useState("");
@@ -133,7 +160,7 @@ export default function SuperAdminPage() {
   };
 
   useEffect(() => {
-    if (selectedContestId && (activeTab === "whitelist" || activeTab === "moderators")) {
+    if (selectedContestId && activeTab === "moderators") {
       loadContestDetail(selectedContestId);
     }
   }, [selectedContestId, activeTab]);
@@ -146,6 +173,49 @@ export default function SuperAdminPage() {
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, "");
     setNewSlug(derived);
+  };
+
+  // Date helpers for Create Contest modal
+  const openCreateModal = () => {
+    const now = new Date();
+    // Default start to next 15-minute slot
+    const remainder = 15 - (now.getMinutes() % 15);
+    const start = new Date(now.getTime() + (remainder === 0 ? 15 : remainder) * 60 * 1000);
+    start.setSeconds(0, 0);
+    const end = new Date(start.getTime() + 2 * 60 * 60 * 1000); // 2 hours default
+    if (!newStartsAt) {
+      setNewStartsAt(toLocalDatetimeString(start));
+    }
+    if (!newEndsAt) {
+      setNewEndsAt(toLocalDatetimeString(end));
+    }
+    setShowCreateModal(true);
+  };
+
+  const setStartTimePreset = (offsetMinutes: number, targetHour?: number) => {
+    const d = new Date();
+    if (targetHour !== undefined) {
+      d.setDate(d.getDate() + 1);
+      d.setHours(targetHour, 0, 0, 0);
+    } else {
+      d.setTime(d.getTime() + offsetMinutes * 60 * 1000);
+      d.setSeconds(0, 0);
+    }
+    setNewStartsAt(toLocalDatetimeString(d));
+    // If end is missing or before start, set end to start + 2 hours
+    const currentEnd = newEndsAt ? new Date(newEndsAt).getTime() : 0;
+    if (currentEnd <= d.getTime()) {
+      setNewEndsAt(toLocalDatetimeString(new Date(d.getTime() + 2 * 3600 * 1000)));
+    }
+  };
+
+  const setDurationFromStart = (hours: number) => {
+    const base = newStartsAt ? new Date(newStartsAt) : new Date();
+    const end = new Date(base.getTime() + hours * 3600 * 1000);
+    if (!newStartsAt) {
+      setNewStartsAt(toLocalDatetimeString(base));
+    }
+    setNewEndsAt(toLocalDatetimeString(end));
   };
 
   // Create Contest Submit
@@ -165,6 +235,7 @@ export default function SuperAdminPage() {
         startsAt: new Date(newStartsAt).toISOString(),
         endsAt: new Date(newEndsAt).toISOString(),
         leaderboardPublished: newPublishBoard,
+        isHidden: newIsHidden,
         accessType: newAccessType,
       });
 
@@ -175,6 +246,8 @@ export default function SuperAdminPage() {
       setNewDesc("");
       setNewStartsAt("");
       setNewEndsAt("");
+      setNewPublishBoard(false);
+      setNewIsHidden(false);
       setNewAccessType("invite_only");
       loadContests();
     } catch (err) {
@@ -189,11 +262,18 @@ export default function SuperAdminPage() {
     setEditingContest(c);
     setEditTitle(c.title);
     setEditDesc(c.description || "");
-    // Format to YYYY-MM-DDTHH:mm for datetime-local input
-    const endStr = new Date(c.endsAt).toISOString().slice(0, 16);
+    // Format to local YYYY-MM-DDTHH:mm for datetime-local input
+    const endStr = toLocalDatetimeString(new Date(c.endsAt));
     setEditEndsAt(endStr);
     setEditPublishBoard(c.leaderboardPublished);
+    setEditIsHidden(Boolean(c.isHidden));
     setEditAccessType(c.accessType || "invite_only");
+  };
+
+  const extendEndTime = (minutes: number) => {
+    const base = editEndsAt ? new Date(editEndsAt) : new Date();
+    const next = new Date(base.getTime() + minutes * 60 * 1000);
+    setEditEndsAt(toLocalDatetimeString(next));
   };
 
   // Save Edit Contest
@@ -208,6 +288,7 @@ export default function SuperAdminPage() {
         description: editDesc.trim() || undefined,
         endsAt: new Date(editEndsAt).toISOString(),
         leaderboardPublished: editPublishBoard,
+        isHidden: editIsHidden,
         accessType: editAccessType,
       });
 
@@ -221,49 +302,56 @@ export default function SuperAdminPage() {
     }
   };
 
-  // Add Allowed Emails
-  const handleAddEmails = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedContestId || !emailInput.trim()) return;
-
-    const rawList = emailInput
-      .split(/[\n,;\s]+/)
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0 && s.includes("@"));
-
-    if (rawList.length === 0) {
-      showToast("No valid email addresses found.", "error");
-      return;
-    }
-
-    setAddingEmails(true);
+  // Toggle Hide / Unhide Contest
+  const handleToggleHide = async (c: AdminContestSummary) => {
+    const nextHidden = !c.isHidden;
+    setTogglingHideId(c.id);
     try {
-      const res = await addAdminAllowedEmails(selectedContestId, rawList);
-      showToast(`Added ${res.added} allowed email(s).`, "success");
-      setEmailInput("");
-      loadContestDetail(selectedContestId);
+      await updateAdminContest(c.id, { isHidden: nextHidden });
+      showToast(
+        nextHidden
+          ? `Contest '${c.title}' is now hidden from participants.`
+          : `Contest '${c.title}' is now visible to participants.`,
+        "success"
+      );
       loadContests();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Failed to add emails", "error");
+      showToast(err instanceof Error ? err.message : "Failed to update contest visibility", "error");
     } finally {
-      setAddingEmails(false);
+      setTogglingHideId(null);
     }
   };
 
-  // Remove Allowed Email
-  const handleRemoveEmail = async (email: string) => {
-    if (!selectedContestId) return;
-    if (!confirm(`Revoke access for ${email}? This immediately terminates their active session.`)) {
+  // Delete Contest
+  const openDeleteModal = (c: AdminContestSummary) => {
+    setDeletingContest(c);
+    setDeleteConfirmSlug("");
+  };
+
+  const handleDeleteContest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deletingContest) return;
+    if (deleteConfirmSlug.trim() !== deletingContest.slug) {
+      showToast(`Type '${deletingContest.slug}' to confirm deletion.`, "error");
       return;
     }
 
+    setIsDeletingContest(true);
     try {
-      await removeAdminAllowedEmail(selectedContestId, email);
-      showToast(`Access revoked for ${email}.`, "info");
-      loadContestDetail(selectedContestId);
+      const deleted = await deleteAdminContest(deletingContest.id);
+      showToast(`Contest '${deleted.title}' deleted permanently.`, "success");
+      if (selectedContestId === deletingContest.id) {
+        setSelectedContestId("");
+        setContestDetail(null);
+      }
+      setDeletingContest(null);
+      setDeleteConfirmSlug("");
       loadContests();
+      getAdminStats().then(setStats).catch(() => {});
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Could not remove email", "error");
+      showToast(err instanceof Error ? err.message : "Failed to delete contest", "error");
+    } finally {
+      setIsDeletingContest(false);
     }
   };
 
@@ -405,18 +493,6 @@ export default function SuperAdminPage() {
 
           <button
             type="button"
-            onClick={() => setActiveTab("whitelist")}
-            className={`px-3 py-1.5 rounded-md transition-colors flex items-center gap-2 ${
-              activeTab === "whitelist"
-                ? "bg-[#6D4AFF] text-white font-medium"
-                : "bg-[#111113] text-[#8b8b94] hover:text-[#ededf0] border border-[#26262b]"
-            }`}
-          >
-            <span>Student Whitelist</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => setActiveTab("moderators")}
             className={`px-3 py-1.5 rounded-md transition-colors flex items-center gap-2 ${
               activeTab === "moderators"
@@ -460,7 +536,7 @@ export default function SuperAdminPage() {
                 type="button"
                 variant="primary"
                 size="sm"
-                onClick={() => setShowCreateModal(true)}
+                onClick={openCreateModal}
               >
                 + Create Contest
               </Button>
@@ -479,7 +555,7 @@ export default function SuperAdminPage() {
                   type="button"
                   variant="secondary"
                   size="sm"
-                  onClick={() => setShowCreateModal(true)}
+                  onClick={openCreateModal}
                 >
                   Create your first contest
                 </Button>
@@ -543,6 +619,12 @@ export default function SuperAdminPage() {
                               Invite Only
                             </span>
                           )}
+
+                          {c.isHidden && (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-mono text-amber-400 bg-amber-500/10 border border-amber-500/20">
+                              Hidden
+                            </span>
+                          )}
                         </div>
 
                         <div className="text-xs text-[#8b8b94] font-mono flex items-center gap-4 flex-wrap">
@@ -552,12 +634,12 @@ export default function SuperAdminPage() {
                           <span>· {c._count.problems} Problems</span>
                           <span>· {c._count.participants} Participants</span>
                           <span>· {c._count.submissions} Submissions</span>
-                          <span>· {c._count.allowedEmails} Whitelisted</span>
+                          <span>· {c.accessType === "open" ? "Open Access" : "Invite Only"}</span>
                         </div>
                       </div>
 
                       {/* Quick Actions */}
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-2 shrink-0 flex-wrap">
                         <Button
                           type="button"
                           variant="outline"
@@ -565,6 +647,15 @@ export default function SuperAdminPage() {
                           onClick={() => openEditModal(c)}
                         >
                           Edit / Extend
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          loading={togglingHideId === c.id}
+                          onClick={() => handleToggleHide(c)}
+                        >
+                          {c.isHidden ? "Unhide" : "Hide"}
                         </Button>
                         <Button
                           href={`/c/${encodeURIComponent(c.slug)}/moderator/problems`}
@@ -579,6 +670,15 @@ export default function SuperAdminPage() {
                           size="sm"
                         >
                           View →
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => openDeleteModal(c)}
+                          className="text-rose-400 hover:text-rose-300 hover:bg-rose-500/10"
+                        >
+                          Delete
                         </Button>
                       </div>
                     </Card>
@@ -638,27 +738,108 @@ export default function SuperAdminPage() {
                       />
                     </label>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <label className="space-y-1 block">
-                        <span className="text-[#8b8b94] font-mono uppercase">Start Date &amp; Time</span>
+                    <div className="space-y-3">
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+                          <label htmlFor="contest-starts-at" className="text-[#8b8b94] font-mono uppercase text-[11px]">
+                            Start Date &amp; Time
+                          </label>
+                          <div className="flex items-center gap-1 flex-wrap">
+                            <span className="text-[10px] text-[#5a5a63] font-mono">Quick:</span>
+                            <button
+                              type="button"
+                              onClick={() => setStartTimePreset(0)}
+                              className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[#0a0a0b] hover:bg-[#26262b] border border-[#26262b] text-[#c4bfda] hover:text-white transition-colors"
+                            >
+                              Now
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setStartTimePreset(15)}
+                              className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[#0a0a0b] hover:bg-[#26262b] border border-[#26262b] text-[#c4bfda] hover:text-white transition-colors"
+                            >
+                              +15m
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setStartTimePreset(60)}
+                              className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[#0a0a0b] hover:bg-[#26262b] border border-[#26262b] text-[#c4bfda] hover:text-white transition-colors"
+                            >
+                              +1h
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setStartTimePreset(0, 10)}
+                              className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[#0a0a0b] hover:bg-[#26262b] border border-[#26262b] text-[#c4bfda] hover:text-white transition-colors"
+                            >
+                              Tomorrow 10am
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setStartTimePreset(0, 18)}
+                              className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[#0a0a0b] hover:bg-[#26262b] border border-[#26262b] text-[#c4bfda] hover:text-white transition-colors"
+                            >
+                              Tomorrow 6pm
+                            </button>
+                          </div>
+                        </div>
                         <input
+                          id="contest-starts-at"
                           required
                           type="datetime-local"
                           value={newStartsAt}
                           onChange={(e) => setNewStartsAt(e.target.value)}
                           className="w-full bg-[#0a0a0b] border border-[#26262b] rounded-md px-3 py-2 text-xs font-mono text-[#ededf0] focus:ring-1 focus:ring-[#6D4AFF] focus:outline-none"
                         />
-                      </label>
-                      <label className="space-y-1 block">
-                        <span className="text-[#8b8b94] font-mono uppercase">End Date &amp; Time</span>
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+                          <label htmlFor="contest-ends-at" className="text-[#8b8b94] font-mono uppercase text-[11px]">
+                            End Date &amp; Time
+                          </label>
+                          <div className="flex items-center gap-1 flex-wrap">
+                            <span className="text-[10px] text-[#5a5a63] font-mono">Duration:</span>
+                            {[
+                              { label: "+1h", hrs: 1 },
+                              { label: "+2h", hrs: 2 },
+                              { label: "+3h", hrs: 3 },
+                              { label: "+5h", hrs: 5 },
+                              { label: "+24h", hrs: 24 },
+                            ].map((item) => (
+                              <button
+                                key={item.label}
+                                type="button"
+                                onClick={() => setDurationFromStart(item.hrs)}
+                                className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[#0a0a0b] hover:bg-[#26262b] border border-[#26262b] text-[#c4bfda] hover:text-white transition-colors"
+                              >
+                                {item.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
                         <input
+                          id="contest-ends-at"
                           required
                           type="datetime-local"
                           value={newEndsAt}
                           onChange={(e) => setNewEndsAt(e.target.value)}
                           className="w-full bg-[#0a0a0b] border border-[#26262b] rounded-md px-3 py-2 text-xs font-mono text-[#ededf0] focus:ring-1 focus:ring-[#6D4AFF] focus:outline-none"
                         />
-                      </label>
+                        {newStartsAt && newEndsAt && (
+                          <div className="mt-1 flex items-center justify-between text-[11px]">
+                            <span
+                              className={`font-mono ${
+                                new Date(newEndsAt).getTime() > new Date(newStartsAt).getTime()
+                                  ? "text-emerald-400"
+                                  : "text-rose-400"
+                              }`}
+                            >
+                              {formatDuration(newStartsAt, newEndsAt)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
                     </div>
 
                     <label className="space-y-1 block">
@@ -682,6 +863,18 @@ export default function SuperAdminPage() {
                       />
                       <span className="text-[#8b8b94]">
                         Publish Leaderboard Immediately
+                      </span>
+                    </label>
+
+                    <label className="flex items-center gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={newIsHidden}
+                        onChange={(e) => setNewIsHidden(e.target.checked)}
+                        className="rounded border-[#26262b] bg-[#0a0a0b] text-[#6D4AFF]"
+                      />
+                      <span className="text-[#8b8b94]">
+                        Hide Contest from Participants
                       </span>
                     </label>
 
@@ -736,19 +929,44 @@ export default function SuperAdminPage() {
                       />
                     </label>
 
-                    <label className="space-y-1 block">
-                      <span className="text-[#8b8b94] font-mono uppercase">Extend End Time</span>
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+                        <label htmlFor="edit-ends-at" className="text-[#8b8b94] font-mono uppercase text-[11px]">
+                          Extend End Time
+                        </label>
+                        <div className="flex items-center gap-1 flex-wrap">
+                          <span className="text-[10px] text-[#5a5a63] font-mono">Quick add:</span>
+                          {[
+                            { label: "+15m", mins: 15 },
+                            { label: "+30m", mins: 30 },
+                            { label: "+1h", mins: 60 },
+                            { label: "+2h", mins: 120 },
+                            { label: "+24h", mins: 1440 },
+                          ].map((item) => (
+                            <button
+                              key={item.label}
+                              type="button"
+                              onClick={() => extendEndTime(item.mins)}
+                              className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[#0a0a0b] hover:bg-[#26262b] border border-[#26262b] text-[#c4bfda] hover:text-white transition-colors"
+                            >
+                              {item.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                       <input
+                        id="edit-ends-at"
                         required
                         type="datetime-local"
                         value={editEndsAt}
                         onChange={(e) => setEditEndsAt(e.target.value)}
                         className="w-full bg-[#0a0a0b] border border-[#26262b] rounded-md px-3 py-2 text-xs font-mono text-[#ededf0] focus:ring-1 focus:ring-[#6D4AFF] focus:outline-none"
                       />
-                      <span className="text-[10px] text-[#5a5a63] block">
-                        Guardrail: Live contest duration can only be extended.
+                      <span className="text-[10px] text-[#5a5a63] block mt-1">
+                        Guardrail: Live contest duration can only be extended. Current ends:{" "}
+                        {editingContest ? new Date(editingContest.endsAt).toLocaleString() : ""}
                       </span>
-                    </label>
+                    </div>
 
                     <label className="space-y-1 block">
                       <span className="text-[#8b8b94] font-mono uppercase">Description</span>
@@ -784,6 +1002,18 @@ export default function SuperAdminPage() {
                       </span>
                     </label>
 
+                    <label className="flex items-center gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={editIsHidden}
+                        onChange={(e) => setEditIsHidden(e.target.checked)}
+                        className="rounded border-[#26262b] bg-[#0a0a0b] text-[#6D4AFF]"
+                      />
+                      <span className="text-[#8b8b94]">
+                        Hide Contest from Participants
+                      </span>
+                    </label>
+
                     <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#26262b]">
                       <Button
                         type="button"
@@ -806,126 +1036,81 @@ export default function SuperAdminPage() {
                 </Card>
               </div>
             )}
-          </div>
-        )}
 
-        {/* ================= TAB 2: STUDENT WHITELIST ================= */}
-        {activeTab === "whitelist" && (
-          <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <h2 className="text-lg font-semibold tracking-tight text-[#ededf0]">
-                  Student Whitelist Manager
-                </h2>
-                <p className="text-xs text-[#8b8b94]">
-                  Batch whitelist student emails. Only whitelisted users can register and submit solutions.
-                </p>
-              </div>
+            {/* DELETE CONTEST CONFIRMATION MODAL */}
+            {deletingContest && (
+              <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+                <Card className="w-full max-w-md bg-[#17171a] border-rose-500/30 space-y-4">
+                  <div className="flex items-center justify-between border-b border-[#26262b] pb-3">
+                    <h3 className="text-sm font-semibold text-rose-400">
+                      Delete Contest
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setDeletingContest(null)}
+                      className="text-xs text-[#8b8b94] hover:text-[#ededf0]"
+                    >
+                      ✕
+                    </button>
+                  </div>
 
-              {/* Contest Selector */}
-              <select
-                value={selectedContestId}
-                onChange={(e) => setSelectedContestId(e.target.value)}
-                className="bg-[#111113] border border-[#26262b] rounded-md px-3 py-1.5 text-xs font-mono text-[#ededf0] focus:outline-none focus:ring-1 focus:ring-[#6D4AFF]"
-              >
-                {contests.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.title} (/c/{c.slug})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              {/* Batch Upload / Paste Card (1/3) */}
-              <Card className="space-y-4">
-                <span className="text-xs font-mono uppercase text-[#ededf0] font-medium block">
-                  Add Allowed Emails
-                </span>
-                <p className="text-[11px] text-[#8b8b94] leading-relaxed">
-                  Paste emails separated by commas, newlines, or spaces. Duplicates are skipped automatically.
-                </p>
-
-                <form onSubmit={handleAddEmails} className="space-y-3">
-                  <textarea
-                    rows={8}
-                    required
-                    value={emailInput}
-                    onChange={(e) => setEmailInput(e.target.value)}
-                    placeholder="student1@university.edu&#10;student2@university.edu&#10;student3@university.edu"
-                    className="w-full bg-[#0a0a0b] border border-[#26262b] rounded-md p-2.5 text-xs font-mono text-[#ededf0] focus:ring-1 focus:ring-[#6D4AFF] focus:outline-none"
-                  />
-
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="sm"
-                    loading={addingEmails}
-                    className="w-full justify-center"
-                  >
-                    + Add to Whitelist
-                  </Button>
-                </form>
-              </Card>
-
-              {/* Whitelist Roster (2/3) */}
-              <div className="lg:col-span-2 space-y-4">
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-xs font-mono text-[#8b8b94]">
-                    Total Whitelisted:{" "}
-                    <strong className="text-[#ededf0]">
-                      {contestDetail?.allowedEmails.length || 0}
-                    </strong>
-                  </span>
-
-                  <input
-                    type="text"
-                    value={whitelistSearch}
-                    onChange={(e) => setWhitelistSearch(e.target.value)}
-                    placeholder="Search email..."
-                    className="bg-[#111113] border border-[#26262b] rounded-md px-2.5 py-1 text-xs text-[#ededf0] font-mono focus:outline-none"
-                  />
-                </div>
-
-                {detailLoading ? (
-                  <Skeleton className="h-64 w-full" />
-                ) : !contestDetail || contestDetail.allowedEmails.length === 0 ? (
-                  <Card className="py-12 text-center text-xs text-[#8b8b94]">
-                    No students on the whitelist yet. Paste emails on the left to add.
-                  </Card>
-                ) : (
-                  <Card className="p-0 overflow-hidden border-[#26262b]">
-                    <div className="max-h-96 overflow-y-auto divide-y divide-[#26262b]">
-                      {contestDetail.allowedEmails
-                        .filter((item) =>
-                          item.email.toLowerCase().includes(whitelistSearch.toLowerCase())
-                        )
-                        .map((item) => (
-                          <div
-                            key={item.email}
-                            className="px-4 py-2.5 flex items-center justify-between text-xs hover:bg-white/[0.02]"
-                          >
-                            <span className="font-mono text-[#ededf0]">
-                              {item.email}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveEmail(item.email)}
-                              className="text-rose-400 hover:text-rose-300 font-mono text-[11px]"
-                            >
-                              Revoke
-                            </button>
-                          </div>
-                        ))}
+                  <form onSubmit={handleDeleteContest} className="space-y-4 text-xs">
+                    <div className="p-3 rounded-md bg-rose-500/10 border border-rose-500/20 text-[#ededf0] space-y-1.5 leading-relaxed">
+                      <p>
+                        You are about to permanently delete{" "}
+                        <span className="font-semibold">{deletingContest.title}</span>{" "}
+                        (<span className="font-mono text-rose-300">/c/{deletingContest.slug}</span>).
+                      </p>
+                      <p className="text-[11px] text-[#8b8b94] font-mono">
+                        This removes {deletingContest._count.problems} problems,{" "}
+                        {deletingContest._count.participants} participants,{" "}
+                        {deletingContest._count.submissions} submissions, and all points/events.
+                        This cannot be undone.
+                      </p>
                     </div>
-                  </Card>
-                )}
+
+                    <label className="space-y-1.5 block">
+                      <span className="text-[#8b8b94] block">
+                        Type <span className="font-mono text-[#ededf0]">{deletingContest.slug}</span> to confirm:
+                      </span>
+                      <input
+                        required
+                        autoFocus
+                        value={deleteConfirmSlug}
+                        placeholder={deletingContest.slug}
+                        onChange={(e) => setDeleteConfirmSlug(e.target.value)}
+                        className="w-full bg-[#0a0a0b] border border-[#26262b] rounded-md px-3 py-2 font-mono text-xs text-[#ededf0] focus:ring-1 focus:ring-rose-500 focus:outline-none"
+                      />
+                    </label>
+
+                    <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#26262b]">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setDeletingContest(null)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        type="submit"
+                        variant="primary"
+                        size="sm"
+                        loading={isDeletingContest}
+                        disabled={deleteConfirmSlug.trim() !== deletingContest.slug}
+                        className="bg-rose-600 hover:bg-rose-500 active:bg-rose-700 border-rose-600 text-white"
+                      >
+                        Delete Permanently
+                      </Button>
+                    </div>
+                  </form>
+                </Card>
               </div>
-            </div>
+            )}
           </div>
         )}
 
-        {/* ================= TAB 3: STAFF & MODERATORS ================= */}
+        {/* ================= TAB 2: STAFF & MODERATORS ================= */}
         {activeTab === "moderators" && (
           <div className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

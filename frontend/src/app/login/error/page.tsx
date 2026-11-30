@@ -15,7 +15,7 @@ function ErrorContent() {
     message ||
     "Google sign-in failed. Use the registered email for this contest.";
 
-  const targetUrl = slug ? getSignInUrl(slug) : "/";
+  const targetUrl = getSignInUrl(slug || undefined);
 
   return (
     <div className="min-h-screen bg-[#0a0a0b] text-[#ededf0] flex items-center justify-center p-6">

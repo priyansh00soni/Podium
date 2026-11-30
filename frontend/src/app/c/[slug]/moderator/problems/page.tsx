@@ -7,10 +7,17 @@ import { PageHeader } from "@/components/PageHeader";
 import { Card } from "@/components/Card";
 import { Button } from "@/components/Button";
 import { SessionGate } from "@/components/SessionGate";
+import { Skeleton } from "@/components/Skeleton";
 import { useToast } from "@/components/Toast";
 import {
   ApiRequestError,
   createProblem,
+  getModeratorProblem,
+  updateModeratorProblem,
+  getModeratorCandidates,
+  addModeratorCandidates,
+  removeModeratorCandidate,
+  ModeratorCandidatesResponse,
   getMe,
   getProblems,
   rememberContest,
@@ -328,6 +335,9 @@ function emptyRow(position: number): TestRow {
 
 function ModeratorForm({ slug }: { slug: string }) {
   const { showToast } = useToast();
+  const [activeTab, setActiveTab] = useState<"problems" | "candidates">("problems");
+  const [editingProblemId, setEditingProblemId] = useState<string | null>(null);
+
   const [number, setNumber] = useState(1);
   const [title, setTitle] = useState("");
   const [statement, setStatement] = useState("");
@@ -351,6 +361,13 @@ function ModeratorForm({ slug }: { slug: string }) {
   const [genReturnType, setGenReturnType] = useState("int");
   const [genParams, setGenParams] = useState("int a, int b");
 
+  // Candidate whitelist state
+  const [candidateData, setCandidateData] = useState<ModeratorCandidatesResponse | null>(null);
+  const [candidateLoading, setCandidateLoading] = useState(false);
+  const [candidateEmailInput, setCandidateEmailInput] = useState("");
+  const [candidateSearch, setCandidateSearch] = useState("");
+  const [addingCandidates, setAddingCandidates] = useState(false);
+
   const loadExisting = async () => {
     try {
       const [list, me] = await Promise.all([
@@ -359,12 +376,24 @@ function ModeratorForm({ slug }: { slug: string }) {
       ]);
       setExistingProblems(list);
       if (me) setCurrentUser(me);
-      if (list.length > 0) {
+      if (list.length > 0 && !editingProblemId) {
         const maxNum = Math.max(...list.map((p) => p.number || 0));
         if (maxNum < 6) setNumber(maxNum + 1);
       }
     } catch {
       // Ignored
+    }
+  };
+
+  const loadCandidates = async () => {
+    setCandidateLoading(true);
+    try {
+      const res = await getModeratorCandidates(slug);
+      setCandidateData(res);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to load candidates", "error");
+    } finally {
+      setCandidateLoading(false);
     }
   };
 
@@ -427,6 +456,93 @@ function ModeratorForm({ slug }: { slug: string }) {
     reader.readAsText(file);
   };
 
+  const handleStartEdit = async (problemId: string) => {
+    try {
+      const prob = await getModeratorProblem(slug, problemId);
+      setEditingProblemId(prob.id);
+      setNumber(prob.number);
+      setTitle(prob.title);
+      setStatement(prob.statement);
+      setPoints(prob.points);
+      setType(prob.type || "coding");
+      if (prob.starterCode && typeof prob.starterCode === "object") {
+        setStarterCode(prob.starterCode as Record<SupportedLanguage, string>);
+      }
+      if (prob.driverCode && typeof prob.driverCode === "object") {
+        setDriverCode(prob.driverCode as Record<SupportedLanguage, string>);
+      }
+      if (Array.isArray(prob.testCases) && prob.testCases.length > 0) {
+        setTestCases(
+          prob.testCases.map((tc, idx) => ({
+            input: tc.input,
+            expectedOutput: tc.expectedOutput,
+            isSample: tc.isSample,
+            position: tc.position ?? idx + 1,
+          }))
+        );
+      }
+      showToast(`Loaded Problem #${prob.number} for editing.`, "info");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to load problem details", "error");
+    }
+  };
+
+  const handleCancelEdit = () => {
+    setEditingProblemId(null);
+    setTitle("");
+    setStatement("");
+    setPoints(100);
+    setType("coding");
+    setTestCases([emptyRow(1), emptyRow(2)]);
+    setStarterCode(templateStyle === "leetcode" ? DEFAULT_LEETCODE_STARTER : DEFAULT_STANDARD_STARTER);
+    setDriverCode(templateStyle === "leetcode" ? DEFAULT_LEETCODE_DRIVER : DEFAULT_STANDARD_DRIVER);
+    if (existingProblems.length > 0) {
+      const maxNum = Math.max(...existingProblems.map((p) => p.number || 0));
+      if (maxNum < 6) setNumber(maxNum + 1);
+    } else {
+      setNumber(1);
+    }
+  };
+
+  const handleAddCandidates = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const rawList = candidateEmailInput
+      .split(/[\n,;\s]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && s.includes("@"));
+
+    if (rawList.length === 0) {
+      showToast("No valid email addresses found.", "error");
+      return;
+    }
+
+    setAddingCandidates(true);
+    try {
+      const res = await addModeratorCandidates(slug, rawList);
+      showToast(`Added ${res.added} candidate email(s).`, "success");
+      setCandidateEmailInput("");
+      loadCandidates();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to add candidates", "error");
+    } finally {
+      setAddingCandidates(false);
+    }
+  };
+
+  const handleRemoveCandidate = async (email: string) => {
+    if (!confirm(`Revoke contest access for ${email}? This immediately terminates their active session.`)) {
+      return;
+    }
+    try {
+      await removeModeratorCandidate(slug, email);
+      showToast(`Access revoked for ${email}.`, "info");
+      loadCandidates();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to remove candidate", "error");
+    }
+  };
+
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
 
@@ -469,29 +585,40 @@ function ModeratorForm({ slug }: { slug: string }) {
         }
       }
 
-      const created = await createProblem(slug, {
-        number: sanitizedNumber,
-        title: title.trim(),
-        statement: statement.trim(),
-        points: isNaN(sanitizedPoints) ? 100 : sanitizedPoints,
-        type: type.trim() || "coding",
-        starterCode,
-        driverCode,
-        testCases: formattedTestCases,
-      });
+      if (editingProblemId) {
+        await updateModeratorProblem(slug, editingProblemId, {
+          number: sanitizedNumber,
+          title: title.trim(),
+          statement: statement.trim(),
+          points: isNaN(sanitizedPoints) ? 100 : sanitizedPoints,
+          type: type.trim() || "coding",
+          starterCode,
+          driverCode,
+          testCases: formattedTestCases,
+        });
+        showToast(`Problem #${sanitizedNumber} updated successfully!`, "success");
+        handleCancelEdit();
+      } else {
+        const created = await createProblem(slug, {
+          number: sanitizedNumber,
+          title: title.trim(),
+          statement: statement.trim(),
+          points: isNaN(sanitizedPoints) ? 100 : sanitizedPoints,
+          type: type.trim() || "coding",
+          starterCode,
+          driverCode,
+          testCases: formattedTestCases,
+        });
+        showToast(`Created Problem #${sanitizedNumber}: ${created.title}!`, "success");
+        handleCancelEdit();
+      }
 
-      showToast(`Created Problem #${sanitizedNumber}: ${created.title}!`, "success");
-      setTitle("");
-      setStatement("");
-      setTestCases([emptyRow(1), emptyRow(2)]);
-      setStarterCode(templateStyle === "leetcode" ? DEFAULT_LEETCODE_STARTER : DEFAULT_STANDARD_STARTER);
-      setDriverCode(templateStyle === "leetcode" ? DEFAULT_LEETCODE_DRIVER : DEFAULT_STANDARD_DRIVER);
       loadExisting();
     } catch (err) {
       let message =
         err instanceof ApiRequestError
           ? err.message
-          : "Could not create the problem.";
+          : "Could not save the problem.";
 
       if (err instanceof ApiRequestError && err.status === 500) {
         message = `Internal server error (500): Problem #${number} may already exist for this contest, or the database rejected the entry. Try a different problem number (e.g. #${number < 6 ? number + 1 : 1}).`;
@@ -519,15 +646,73 @@ function ModeratorForm({ slug }: { slug: string }) {
     >
       <div className="space-y-6">
         <PageHeader
-          title="Moderator Portal: Create Problem"
-          subtitle="Contest staff route. Author problems with test cases and mandatory starter & driver harnesses."
+          title="Staff Console"
+          subtitle="Contest staff portal. Author problems with test cases and driver harnesses, and manage candidate access."
         />
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-          {/* Main Form (2/3) */}
-          <div className="lg:col-span-2 space-y-6">
-            <Card>
-              <form onSubmit={handleSubmit} className="space-y-5">
+        {/* Top Navigation Tabs */}
+        <div className="flex items-center gap-2 border-b border-[#26262b] pb-3 text-xs">
+          <button
+            type="button"
+            onClick={() => setActiveTab("problems")}
+            className={`px-3.5 py-1.5 rounded-md font-medium transition-colors flex items-center gap-2 ${
+              activeTab === "problems"
+                ? "bg-[#6D4AFF] text-white"
+                : "bg-[#111113] text-[#8b8b94] hover:text-[#ededf0] border border-[#26262b]"
+            }`}
+          >
+            <span>Problems ({existingProblems.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("candidates");
+              loadCandidates();
+            }}
+            className={`px-3.5 py-1.5 rounded-md font-medium transition-colors flex items-center gap-2 ${
+              activeTab === "candidates"
+                ? "bg-[#6D4AFF] text-white"
+                : "bg-[#111113] text-[#8b8b94] hover:text-[#ededf0] border border-[#26262b]"
+            }`}
+          >
+            <span>Candidate Whitelist</span>
+            {candidateData && (
+              <span className="text-[10px] bg-black/30 px-1.5 py-0.2 rounded-full">
+                {candidateData.totalAllowed}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {/* OPTION 1: PROBLEMS (CREATE & EDIT) */}
+        {activeTab === "problems" && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+            {/* Main Form (2/3) */}
+            <div className="lg:col-span-2 space-y-6">
+              <Card>
+                <div className="flex items-center justify-between pb-4 border-b border-[#26262b]">
+                  <div className="flex items-center gap-2.5">
+                    <h3 className="text-sm font-semibold text-[#ededf0]">
+                      {editingProblemId ? `Edit Problem #${number}: ${title || "Untitled"}` : "Create New Problem"}
+                    </h3>
+                    {editingProblemId && (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                        Editing Mode
+                      </span>
+                    )}
+                  </div>
+                  {editingProblemId && (
+                    <button
+                      type="button"
+                      onClick={handleCancelEdit}
+                      className="text-xs font-mono text-[#a78bfa] hover:text-white transition-colors"
+                    >
+                      Cancel Edit (+ Create New)
+                    </button>
+                  )}
+                </div>
+
+                <form onSubmit={handleSubmit} className="space-y-5 pt-4">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <label className="text-xs space-y-1 block">
                     <span className="text-[#8b8b94] font-mono uppercase">Number (1–6)</span>
@@ -939,10 +1124,15 @@ function ModeratorForm({ slug }: { slug: string }) {
                   </div>
                 </div>
 
-                <div className="pt-3">
+                <div className="pt-3 flex items-center gap-3">
                   <Button type="submit" variant="primary" size="md" loading={saving} className="w-full sm:w-auto">
-                    Publish Problem to Contest
+                    {editingProblemId ? "Save Problem Changes" : "Publish Problem to Contest"}
                   </Button>
+                  {editingProblemId && (
+                    <Button type="button" variant="ghost" size="md" onClick={handleCancelEdit}>
+                      Cancel
+                    </Button>
+                  )}
                 </div>
               </form>
             </Card>
@@ -984,12 +1174,21 @@ function ModeratorForm({ slug }: { slug: string }) {
                           {p.points} pts · {p.samples?.length || 0} sample(s)
                         </div>
                       </div>
-                      <Link
-                        href={`/c/${encodeURIComponent(slug)}/problems/${encodeURIComponent(p.id)}`}
-                        className="text-xs text-[#a78bfa] hover:text-[#c4b5fd] font-medium shrink-0 ml-2"
-                      >
-                        View →
-                      </Link>
+                      <div className="flex items-center gap-2 shrink-0 ml-2">
+                        <button
+                          type="button"
+                          onClick={() => handleStartEdit(p.id)}
+                          className="px-2 py-0.5 rounded text-xs text-[#a78bfa] hover:text-white bg-[#6D4AFF]/20 hover:bg-[#6D4AFF]/40 border border-[#6D4AFF]/30 transition-colors"
+                        >
+                          Edit
+                        </button>
+                        <Link
+                          href={`/c/${encodeURIComponent(slug)}/problems/${encodeURIComponent(p.id)}`}
+                          className="text-xs text-[#8b8b94] hover:text-[#ededf0] transition-colors"
+                        >
+                          View →
+                        </Link>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1002,18 +1201,133 @@ function ModeratorForm({ slug }: { slug: string }) {
               </span>
               <p className="text-[#8b8b94] leading-relaxed">
                 Only users with <span className="font-mono text-[#ededf0]">role = &apos;moderator&apos;</span> in the{" "}
-                <span className="font-mono text-[#ededf0]">contest_participants</span> table can create problems.
-              </p>
-              <p className="text-[#5a5a63] text-[11px] leading-relaxed">
-                If the submit button gives 403, run in SQL:
-                <br />
-                <code className="text-[#ededf0] font-mono">
-                  UPDATE contest_participants SET role = &apos;moderator&apos; WHERE &quot;contestId&quot; = ...;
-                </code>
+                <span className="font-mono text-[#ededf0]">contest_participants</span> table can author and edit problems.
               </p>
             </Card>
           </div>
         </div>
+        )}
+
+        {/* OPTION 2: CANDIDATE WHITELIST MANAGER */}
+        {activeTab === "candidates" && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-lg font-semibold tracking-tight text-[#ededf0]">
+                    Candidate Whitelist Manager
+                  </h2>
+                  {candidateData && (
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-mono font-medium border ${
+                        candidateData.accessType === "open"
+                          ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/30"
+                          : "bg-purple-500/20 text-purple-300 border-purple-500/30"
+                      }`}
+                    >
+                      {candidateData.accessType === "open" ? "● Open Contest" : "● Invite Only (Enforced)"}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-[#8b8b94] mt-0.5">
+                  {candidateData?.accessType === "open"
+                    ? "This contest is open to all registered users. You can still manage whitelist entries if access is switched to invite-only."
+                    : "Only whitelisted student emails can enter this contest and submit solutions."}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+              {/* Batch Upload / Paste Card (1/3) */}
+              <Card className="space-y-4">
+                <span className="text-xs font-mono uppercase text-[#ededf0] font-medium block">
+                  Add Candidate Emails
+                </span>
+                <p className="text-[11px] text-[#8b8b94] leading-relaxed">
+                  Paste emails separated by commas, newlines, or spaces. Duplicates are skipped automatically.
+                </p>
+
+                <form onSubmit={handleAddCandidates} className="space-y-3">
+                  <textarea
+                    rows={8}
+                    required
+                    value={candidateEmailInput}
+                    onChange={(e) => setCandidateEmailInput(e.target.value)}
+                    placeholder={"candidate1@university.edu\ncandidate2@university.edu\ncandidate3@university.edu"}
+                    className="w-full bg-[#0a0a0b] border border-[#26262b] rounded-md p-2.5 text-xs font-mono text-[#ededf0] focus:ring-1 focus:ring-[#6D4AFF] focus:outline-none"
+                  />
+
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    loading={addingCandidates}
+                    className="w-full justify-center"
+                  >
+                    + Add Candidates
+                  </Button>
+                </form>
+              </Card>
+
+              {/* Candidates Roster (2/3) */}
+              <div className="lg:col-span-2 space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs font-mono text-[#8b8b94]">
+                    Total Whitelisted:{" "}
+                    <strong className="text-[#ededf0]">
+                      {candidateData?.allowedEmails.length || 0}
+                    </strong>
+                    {candidateData && (
+                      <span className="ml-2 text-[11px] text-[#6b6b75]">
+                        ({candidateData.totalParticipants} registered)
+                      </span>
+                    )}
+                  </span>
+
+                  <input
+                    type="text"
+                    value={candidateSearch}
+                    onChange={(e) => setCandidateSearch(e.target.value)}
+                    placeholder="Search candidate email..."
+                    className="bg-[#111113] border border-[#26262b] rounded-md px-2.5 py-1 text-xs text-[#ededf0] font-mono focus:outline-none focus:ring-1 focus:ring-[#6D4AFF]"
+                  />
+                </div>
+
+                {candidateLoading ? (
+                  <Skeleton className="h-64 w-full" />
+                ) : !candidateData || candidateData.allowedEmails.length === 0 ? (
+                  <Card className="py-12 text-center text-xs text-[#8b8b94]">
+                    No candidates on the whitelist yet. Paste emails on the left to add candidates.
+                  </Card>
+                ) : (
+                  <Card className="p-0 overflow-hidden border-[#26262b]">
+                    <div className="max-h-96 overflow-y-auto divide-y divide-[#26262b]">
+                      {candidateData.allowedEmails
+                        .filter((item) =>
+                          item.email.toLowerCase().includes(candidateSearch.toLowerCase())
+                        )
+                        .map((item) => (
+                          <div
+                            key={item.email}
+                            className="px-4 py-2.5 flex items-center justify-between text-xs hover:bg-white/[0.02]"
+                          >
+                            <span className="font-mono text-[#ededf0]">{item.email}</span>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveCandidate(item.email)}
+                              className="text-rose-400 hover:text-rose-300 font-mono text-[11px]"
+                            >
+                              Revoke
+                            </button>
+                          </div>
+                        ))}
+                    </div>
+                  </Card>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </AppShell>
   );

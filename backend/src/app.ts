@@ -6,9 +6,15 @@ import cookieParser from "cookie-parser";
 const app:Express = express()
 app.set('trust proxy', 1);
 
-const allowedOrigins = (process.env.CORS_ORIGIN || "http://localhost:3000")
-  .split(",")
-  .map((o) => o.trim());
+const allowedOrigins = Array.from(
+  new Set([
+    ...(process.env.CORS_ORIGIN || "")
+      .split(",")
+      .map((o) => o.trim())
+      .filter(Boolean),
+    "http://localhost:3000",
+  ])
+);
 
 app.use(
   cors({

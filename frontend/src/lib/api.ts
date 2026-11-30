@@ -1,4 +1,8 @@
-export const API_PREFIX = "/api/v1";
+const BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL
+  ? `${process.env.NEXT_PUBLIC_API_BASE_URL.replace(/\/+$/, "")}/api/v1`
+  : "https://api.priyanshsoni.me/api/v1";
+
+export const API_PREFIX = BASE_URL;
 
 export type ContestState = "before" | "running" | "ended" | "unknown" | "unavailable";
 export type ParticipantRole = "participant" | "moderator";
@@ -43,6 +47,7 @@ export interface CurrentUser {
   participantId: string;
   name: string;
   email: string;
+  pictureUrl?: string | null;
   role: ParticipantRole;
   pending: boolean;
 }
@@ -51,6 +56,7 @@ export interface PlatformUser {
   id: string;
   name: string;
   email: string;
+  pictureUrl?: string | null;
   platformRole: "admin" | null;
 }
 
@@ -322,8 +328,7 @@ export async function getProblems(slug: string, signal?: AbortSignal): Promise<P
   return rows.map((p, idx) => mapProblem((p || {}) as Record<string, unknown>, idx));
 }
 
-export async function getProblem(slug: string, problemId: string, signal?: AbortSignal): Promise<ProblemDetail> {
-  const list = await getProblems(slug, signal);
+export function findProblemInList(problemId: string, list: ProblemSummary[]): ProblemDetail | null {
   const needle = decodeURIComponent(problemId).toLowerCase();
   const found = list.find(
     (p) =>
@@ -331,9 +336,7 @@ export async function getProblem(slug: string, problemId: string, signal?: Abort
       p.letter.toLowerCase() === needle ||
       String(p.number) === needle
   );
-  if (!found) {
-    throw new ApiRequestError(404, "Problem not found or inactive.");
-  }
+  if (!found) return null;
   return {
     id: found.id,
     number: found.number,
@@ -347,6 +350,20 @@ export async function getProblem(slug: string, problemId: string, signal?: Abort
     memoryLimit: "256 MB",
     samples: found.samples || [],
   };
+}
+
+export async function getProblem(
+  slug: string,
+  problemId: string,
+  signal?: AbortSignal,
+  prefetchedList?: ProblemSummary[]
+): Promise<ProblemDetail> {
+  const list = prefetchedList || (await getProblems(slug, signal));
+  const detail = findProblemInList(problemId, list);
+  if (!detail) {
+    throw new ApiRequestError(404, "Problem not found or inactive.");
+  }
+  return detail;
 }
 
 function languageLimitHint(): string {
@@ -418,9 +435,10 @@ export async function pollSubmission(
   return getSubmission(slug, id, signal);
 }
 
-export async function getLeaderboard(slug: string): Promise<LeaderboardResponse> {
+export async function getLeaderboard(slug: string, signal?: AbortSignal): Promise<LeaderboardResponse> {
   const res = await request<{ data?: LeaderboardEntry[]; published?: boolean }>(
-    `/c/${encodeURIComponent(slug)}/leaderboard`
+    `/c/${encodeURIComponent(slug)}/leaderboard`,
+    { signal }
   );
   const rows = Array.isArray(res.data) ? res.data : [];
   return {
@@ -449,9 +467,8 @@ export async function createProblem(
   return data;
 }
 
-export async function logout(slug?: string): Promise<void> {
-  const endpoint = slug ? `/c/${encodeURIComponent(slug)}/auth/logout` : "/logout";
-  await request<void>(endpoint, {
+export async function logout(): Promise<void> {
+  await request<void>("/logout", {
     method: "POST",
   });
 }
@@ -542,6 +559,7 @@ export interface AdminContestSummary {
   startsAt: string;
   endsAt: string;
   leaderboardPublished: boolean;
+  isHidden?: boolean;
   accessType?: "invite_only" | "open";
   createdAt: string;
   _count: {
@@ -565,6 +583,7 @@ export interface CreateAdminContestPayload {
   startsAt: string;
   endsAt: string;
   leaderboardPublished?: boolean;
+  isHidden?: boolean;
   accessType?: "invite_only" | "open";
 }
 
@@ -574,6 +593,7 @@ export interface UpdateAdminContestPayload {
   startsAt?: string;
   endsAt?: string;
   leaderboardPublished?: boolean;
+  isHidden?: boolean;
   accessType?: "invite_only" | "open";
 }
 
@@ -610,18 +630,89 @@ export async function updateAdminContest(id: string, payload: UpdateAdminContest
   return unwrapData<AdminContestSummary>(res);
 }
 
-export async function addAdminAllowedEmails(contestId: string, emails: string[]): Promise<{ added: number; totalProcessed: number }> {
-  const res = await request<unknown>(`/admin/contests/${encodeURIComponent(contestId)}/allowed-emails`, {
+export async function deleteAdminContest(id: string): Promise<{ id: string; slug: string; title: string }> {
+  const res = await request<unknown>(`/admin/contests/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  return unwrapData<{ id: string; slug: string; title: string }>(res);
+}
+
+export interface ModeratorCandidatesResponse {
+  accessType: "invite_only" | "open";
+  totalAllowed: number;
+  totalParticipants: number;
+  allowedEmails: { contestId: string; email: string; name?: string | null; rollNumber?: string | null }[];
+}
+
+export interface ModeratorProblemDetail {
+  id: string;
+  number: number;
+  title: string;
+  statement: string;
+  points: number;
+  type: string;
+  starterCode: Record<SupportedLanguage, string>;
+  driverCode: Record<SupportedLanguage, string>;
+  testCases: {
+    id: number;
+    input: string;
+    expectedOutput: string;
+    isSample: boolean;
+    position: number;
+  }[];
+}
+
+export async function getModeratorProblem(
+  slug: string,
+  problemId: string
+): Promise<ModeratorProblemDetail> {
+  const res = await request<unknown>(
+    `/c/${encodeURIComponent(slug)}/moderator/problems/${encodeURIComponent(problemId)}`
+  );
+  return unwrapData<ModeratorProblemDetail>(res);
+}
+
+export async function updateModeratorProblem(
+  slug: string,
+  problemId: string,
+  payload: Partial<CreateProblemPayload>
+): Promise<ModeratorProblemDetail> {
+  const res = await request<unknown>(
+    `/c/${encodeURIComponent(slug)}/moderator/problems/${encodeURIComponent(problemId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }
+  );
+  return unwrapData<ModeratorProblemDetail>(res);
+}
+
+export async function getModeratorCandidates(slug: string): Promise<ModeratorCandidatesResponse> {
+  const res = await request<unknown>(`/c/${encodeURIComponent(slug)}/moderator/candidates`);
+  return unwrapData<ModeratorCandidatesResponse>(res);
+}
+
+export async function addModeratorCandidates(
+  slug: string,
+  emails: string[]
+): Promise<{ added: number; totalProcessed: number }> {
+  const res = await request<unknown>(`/c/${encodeURIComponent(slug)}/moderator/candidates`, {
     method: "POST",
     body: JSON.stringify({ emails }),
   });
   return unwrapData<{ added: number; totalProcessed: number }>(res);
 }
 
-export async function removeAdminAllowedEmail(contestId: string, email: string): Promise<{ success: boolean; email: string }> {
-  const res = await request<unknown>(`/admin/contests/${encodeURIComponent(contestId)}/allowed-emails/${encodeURIComponent(email)}`, {
-    method: "DELETE",
-  });
+export async function removeModeratorCandidate(
+  slug: string,
+  email: string
+): Promise<{ success: boolean; email: string }> {
+  const res = await request<unknown>(
+    `/c/${encodeURIComponent(slug)}/moderator/candidates/${encodeURIComponent(email)}`,
+    {
+      method: "DELETE",
+    }
+  );
   return unwrapData<{ success: boolean; email: string }>(res);
 }
 

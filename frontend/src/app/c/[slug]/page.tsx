@@ -104,41 +104,48 @@ export default function ContestHomePage({
       setNotFound(false);
       setGeneralError(null);
 
-      let contestInfo: ContestDetail;
-      try {
-        contestInfo = await getContest(slug, controller.signal);
-        if (controller.signal.aborted) return;
-        setContest(contestInfo);
-        rememberContest(slug, contestInfo.title);
-      } catch (err: unknown) {
-        if (controller.signal.aborted) return;
+      // Fire all 4 requests in parallel (1 single network round-trip batch)
+      const [contestResult, userResult, problemsResult, submissionsResult] = await Promise.allSettled([
+        getContest(slug, controller.signal),
+        getMe(slug, controller.signal),
+        getProblems(slug, controller.signal),
+        getSubmissions(slug, controller.signal),
+      ]);
+
+      if (controller.signal.aborted) return;
+
+      // 1. Process contest metadata
+      if (contestResult.status === "rejected") {
+        const err = contestResult.reason;
         if (err instanceof ApiRequestError && err.status === 404) {
           setNotFound(true);
           return;
         }
         throw err;
       }
+      const contestInfo = contestResult.value;
+      setContest(contestInfo);
+      rememberContest(slug, contestInfo.title);
 
-      try {
-        const user = await getMe(slug, controller.signal);
-        if (controller.signal.aborted) return;
-        setCurrentUser(user);
-        const [probList, subs] = await Promise.all([
-          getProblems(slug, controller.signal),
-          getSubmissions(slug, controller.signal),
-        ]);
-        if (controller.signal.aborted) return;
-        setProblems(probList);
-        setSubmissions(subs);
-      } catch (err: unknown) {
-        if (controller.signal.aborted) return;
-        if (err instanceof ApiRequestError && err.status === 401) {
-          setCurrentUser(null);
-          setProblems([]);
-          setSubmissions([]);
-        } else {
-          throw err;
-        }
+      // 2. Process current user
+      if (userResult.status === "fulfilled") {
+        setCurrentUser(userResult.value);
+      } else {
+        setCurrentUser(null);
+      }
+
+      // 3. Process problems
+      if (problemsResult.status === "fulfilled") {
+        setProblems(problemsResult.value);
+      } else {
+        setProblems([]);
+      }
+
+      // 4. Process submissions
+      if (submissionsResult.status === "fulfilled") {
+        setSubmissions(submissionsResult.value);
+      } else {
+        setSubmissions([]);
       }
     } catch (err: unknown) {
       if (!controller.signal.aborted) {
@@ -181,7 +188,7 @@ export default function ContestHomePage({
 
   const handleSignOut = async () => {
     try {
-      await logout(slug);
+      await logout();
     } catch {
       // Ignored
     }
@@ -256,6 +263,8 @@ export default function ContestHomePage({
       </AppShell>
     );
   }
+
+  const isStaffUser = currentUser?.role === "moderator";
 
   return (
     <AppShell
@@ -439,9 +448,11 @@ export default function ContestHomePage({
                       <Button variant="secondary" size="sm" onClick={loadContestData}>
                         Check for Problems
                       </Button>
-                      <Button variant="outline" size="sm" href={`/c/${encodeURIComponent(slug)}/admin/problems`}>
-                        Staff Problem Creator
-                      </Button>
+                      {isStaffUser && (
+                        <Button variant="outline" size="sm" href={`/c/${encodeURIComponent(slug)}/moderator/problems`}>
+                          Staff Problem Creator
+                        </Button>
+                      )}
                     </div>
                   </div>
                 ) : (
@@ -624,12 +635,14 @@ export default function ContestHomePage({
                 >
                   My submissions
                 </Link>
-                <Link
-                  href={`/c/${encodeURIComponent(slug)}/moderator/problems`}
-                  className="px-2.5 py-1.5 rounded-md text-[#8b8b94] hover:text-[#ededf0] hover:bg-[#17171a] transition-colors"
-                >
-                  Staff / Moderator
-                </Link>
+                {isStaffUser && (
+                  <Link
+                    href={`/c/${encodeURIComponent(slug)}/moderator/problems`}
+                    className="px-2.5 py-1.5 rounded-md text-[#8b8b94] hover:text-[#ededf0] hover:bg-[#17171a] transition-colors"
+                  >
+                    Staff / Moderator
+                  </Link>
+                )}
               </div>
             </Card>
 

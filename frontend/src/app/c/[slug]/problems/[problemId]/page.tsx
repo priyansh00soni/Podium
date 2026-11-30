@@ -17,6 +17,7 @@ import {
   getMe,
   getProblem,
   getProblems,
+  findProblemInList,
   getSubmissions,
   getSubmission,
   submitSolution,
@@ -167,34 +168,48 @@ export default function ProblemPage({
       setIsPolling(false);
       setPendingElsewhere(null);
 
-      const [contestData, problemList, me] = await Promise.all([
+      // Fire 4 requests in parallel (NO duplicate problem fetch!)
+      const [contestRes, problemsRes, meRes, subsRes] = await Promise.allSettled([
         getContest(slug, controller.signal),
         getProblems(slug, controller.signal),
         getMe(slug, controller.signal),
+        getSubmissions(slug, controller.signal),
       ]);
 
       if (controller.signal.aborted) return;
+
+      // 1. Contest metadata
+      if (contestRes.status === "rejected") {
+        throw contestRes.reason;
+      }
+      const contestData = contestRes.value;
       setContest(contestData);
-      setAllProblems(problemList);
-      setCurrentUser(me);
       rememberContest(slug, contestData.title);
 
-      let currentProblem: ProblemDetail | null = null;
-      try {
-        currentProblem = await getProblem(slug, problemId, controller.signal);
-        if (controller.signal.aborted) return;
-        setProblem(currentProblem);
-      } catch (err: any) {
-        if (err instanceof ApiRequestError && err.status === 404) {
-          setNotFound(true);
-          return;
-        }
-        throw err;
+      // 2. All problems list & Current problem resolution (0ms in-memory lookup)
+      if (problemsRes.status === "rejected") {
+        throw problemsRes.reason;
+      }
+      const problemList = problemsRes.value;
+      setAllProblems(problemList);
+
+      const currentProblem = findProblemInList(problemId, problemList);
+      if (!currentProblem) {
+        setNotFound(true);
+        return;
+      }
+      setProblem(currentProblem);
+
+      // 3. Current user
+      if (meRes.status === "fulfilled") {
+        setCurrentUser(meRes.value);
+      } else {
+        setCurrentUser(null);
       }
 
-      try {
-        const subs = await getSubmissions(slug, controller.signal);
-        if (controller.signal.aborted) return;
+      // 5. Submission history
+      if (subsRes.status === "fulfilled") {
+        const subs = subsRes.value;
         const solved = new Set(
           subs
             .filter((s) => s.verdict === "accepted")
@@ -216,9 +231,8 @@ export default function ProblemPage({
           setPointsEarned(latest.status === "done" ? latest.points : null);
           startPolling(latest.id);
         }
-      } catch (err: unknown) {
-        if (controller.signal.aborted) return;
-        setHistoryError(err instanceof Error ? err.message : "Could not load submission history.");
+      } else {
+        setHistoryError("Could not load submission history.");
       }
     } catch (err: any) {
       if (controller.signal.aborted) return;

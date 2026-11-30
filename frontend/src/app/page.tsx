@@ -1,5 +1,11 @@
+"use client";
+
 import Link from "next/link";
+import Image from "next/image";
 import { StarfieldCanvas } from "@/components/StarfieldCanvas";
+import { useState, useEffect } from "react";
+import { LogOut } from "lucide-react";
+import { getPlatformMe, getSignInUrl, logout, type PlatformUser } from "@/lib/api";
 
 const PREVIEW_TASKS = [
   {
@@ -75,6 +81,28 @@ const PREVIEW_TASKS = [
 ];
 
 export default function LandingPage() {
+  const [user, setUser] = useState<PlatformUser | null>(null);
+  const [photoFailed, setPhotoFailed] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function fetchUser() {
+      const me = await getPlatformMe(controller.signal);
+      setUser(me);
+    }
+    fetchUser();
+    return () => controller.abort();
+  }, []);
+
+  const handleSignOut = async () => {
+    try {
+      await logout();
+    } catch {
+      // Session may already be gone; reload regardless.
+    }
+    window.location.reload();
+  };
+
   return (
     <div className="bg-[#0a0118] text-slate-100 min-h-screen relative overflow-x-hidden selection:bg-purple-600 selection:text-white">
       {/* LAYER 1: Background, Starfield & Top Ambient Radiance */}
@@ -189,13 +217,13 @@ export default function LandingPage() {
               Contests
             </Link>
             <Link
-              href="/contests"
+              href="/c/spring-collegiate-invitational-2026/leaderboard"
               className="hover:text-white transition-colors duration-150"
             >
               Leaderboard
             </Link>
             <Link
-              href="/contests"
+              href="/c/spring-collegiate-invitational-2026/submissions"
               className="hover:text-white transition-colors duration-150"
             >
               Submissions
@@ -208,20 +236,53 @@ export default function LandingPage() {
             </Link>
           </div>
 
-          <div className="flex items-center space-x-6">
-            <Link
-              href="/contests"
-              className="text-[14px] font-medium text-slate-200 hover:text-white transition-colors"
-            >
-              Log in
-            </Link>
-            <Link
-              href="/contests"
-              className="text-[14px] font-medium text-white px-5 py-1.5 rounded-full border border-purple-500/30 bg-purple-600/20 hover:bg-purple-600/30 hover:border-purple-300/50 backdrop-blur-sm transition-all duration-200 shadow-sm shadow-purple-500/20"
-            >
-              Launch Contest
-            </Link>
-          </div>
+          {user ? (
+            <div className="flex items-center gap-3">
+              <div className="flex min-w-0 items-center gap-2">
+                {user.pictureUrl && !photoFailed ? (
+                  <Image
+                    src={user.pictureUrl}
+                    alt={user.name}
+                    width={32}
+                    height={32}
+                    unoptimized
+                    onError={() => setPhotoFailed(true)}
+                    className="w-8 h-8 rounded-full object-cover border border-purple-400/30 bg-purple-900/40"
+                  />
+                ) : (
+                  <span className="w-8 h-8 rounded-full bg-gradient-to-tr from-purple-600 to-purple-400 flex items-center justify-center text-xs font-bold text-white border border-purple-400/30">
+                    {user.name?.charAt(0)?.toUpperCase()}
+                  </span>
+                )}
+                <span className="max-w-[120px] truncate text-sm font-medium text-white">
+                  {user.name}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-white/5 hover:text-white"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign out
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center space-x-6">
+              <Link
+                href={getSignInUrl("/contests")}
+                className="text-[14px] font-medium text-slate-200 hover:text-white transition-colors"
+              >
+                Log in
+              </Link>
+              <Link
+                href="/contests"
+                className="text-[14px] font-medium text-white px-5 py-1.5 rounded-full border border-purple-500/30 bg-purple-600/20 hover:bg-purple-600/30 hover:border-purple-300/50 backdrop-blur-sm transition-all duration-200 shadow-sm shadow-purple-500/20"
+              >
+                Launch Contest
+              </Link>
+            </div>
+          )}
         </nav>
       </header>
 

@@ -117,6 +117,7 @@ async function proxy(req: NextRequest, path: string[]): Promise<NextResponse> {
       headers,
       body: hasBody ? await req.arrayBuffer() : undefined,
       redirect: "manual",
+      credentials: "include",
       cache: "no-store",
     });
   } catch {

@@ -2,8 +2,10 @@
 
 import React from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { usePathname } from "next/navigation";
-import { logout } from "@/lib/api";
+import { useEffect, useState } from "react";
+import { getPlatformMe, logout, getSignInUrl, type PlatformUser } from "@/lib/api";
 
 export interface BreadcrumbItem {
   label: string;
@@ -16,6 +18,7 @@ interface AppShellProps {
   user?: {
     name: string;
     email?: string;
+    pictureUrl?: string | null;
     role?: string;
   } | null;
   slug?: string;
@@ -30,10 +33,24 @@ export function AppShell({
   className = "",
 }: AppShellProps) {
   const pathname = usePathname();
+  const [platformUser, setPlatformUser] = useState<PlatformUser | null>(null);
+  const [photoFailed, setPhotoFailed] = useState(false);
+
+  useEffect(() => {
+    if (user) return;
+
+    const controller = new AbortController();
+    getPlatformMe(controller.signal).then(setPlatformUser);
+    return () => controller.abort();
+  }, [user]);
+
+  useEffect(() => {
+    setPhotoFailed(false);
+  }, [user?.pictureUrl, platformUser?.pictureUrl]);
 
   const handleSignOut = async () => {
     try {
-      await logout(slug);
+      await logout();
     } catch {
       // Fallback
     }
@@ -44,6 +61,14 @@ export function AppShell({
   const isLeaderboard = slug ? pathname === `/c/${slug}/leaderboard` : false;
   const isSubmissions = slug ? pathname === `/c/${slug}/submissions` : false;
   const isStaff = slug ? (pathname.startsWith(`/c/${slug}/moderator`) || pathname.startsWith(`/c/${slug}/admin`)) : false;
+  const displayUser = user ?? (platformUser ? {
+    name: platformUser.name,
+    email: platformUser.email,
+    pictureUrl: platformUser.pictureUrl,
+    role: platformUser.platformRole || "User",
+  } : null);
+  const role = displayUser?.role?.toLowerCase();
+  const isStaffUser = role === "moderator" || role === "admin";
 
   return (
     <div className="min-h-screen bg-[#0a0a0b] text-[#ededf0] flex flex-col antialiased">
@@ -61,13 +86,17 @@ export function AppShell({
               </span>
             </Link>
 
-            <span className="text-[#3f3f46] select-none">/</span>
-            <Link
-              href="/contests"
-              className="text-[#8b8b94] hover:text-[#ededf0] transition-colors truncate"
-            >
-              Contests
-            </Link>
+            {slug && (
+              <>
+                <span className="text-[#3f3f46] select-none">/</span>
+                <Link
+                  href="/contests"
+                  className="text-[#8b8b94] hover:text-[#ededf0] transition-colors truncate"
+                >
+                  Contests
+                </Link>
+              </>
+            )}
 
             {breadcrumbs.map((bc, idx) => (
               <React.Fragment key={idx}>
@@ -121,38 +150,46 @@ export function AppShell({
               >
                 My Submissions
               </Link>
-              <Link
-                href={`/c/${encodeURIComponent(slug)}/moderator/problems`}
-                className={`h-full flex items-center px-3 transition-colors border-b-2 ${
-                  isStaff
-                    ? "border-[#6D4AFF] text-white font-semibold"
-                    : "border-transparent text-[#8b8b94] hover:text-[#ededf0]"
-                }`}
-              >
-                Staff
-              </Link>
+              {(isStaffUser || isStaff) && (
+                <Link
+                  href={`/c/${encodeURIComponent(slug)}/moderator/problems`}
+                  className={`h-full flex items-center px-3 transition-colors border-b-2 ${
+                    isStaff
+                      ? "border-[#6D4AFF] text-white font-semibold"
+                      : "border-transparent text-[#8b8b94] hover:text-[#ededf0]"
+                  }`}
+                >
+                  Staff
+                </Link>
+              )}
             </nav>
           )}
 
           {/* Right: User / Auth actions */}
           <div className="flex items-center gap-3 shrink-0">
-            {user ? (
+            {displayUser ? (
               <div className="flex items-center gap-2.5 text-xs">
-                {/* User Avatar Circle */}
-                <div
-                  className="w-7 h-7 rounded-full bg-gradient-to-br from-[#6D4AFF] to-[#8B5CF6] text-white flex items-center justify-center font-bold text-xs ring-1 ring-white/10 shrink-0 select-none shadow-sm"
-                  title={user.email || user.name}
-                >
-                  {(user.name?.[0] || user.email?.[0] || "P").toUpperCase()}
-                </div>
-                <div className="hidden sm:flex flex-col text-left leading-tight min-w-0">
-                  <span className="font-medium text-[#ededf0] truncate max-w-[160px]">
-                    {user.email || user.name}
-                  </span>
-                  <span className="font-mono text-[10px] text-[#8b8b94] uppercase tracking-wider">
-                    {user.role || "Participant"}
-                  </span>
-                </div>
+                {displayUser.pictureUrl && !photoFailed ? (
+                  <Image
+                    src={displayUser.pictureUrl}
+                    alt={displayUser.name}
+                    width={28}
+                    height={28}
+                    unoptimized
+                    onError={() => setPhotoFailed(true)}
+                    className="h-7 w-7 shrink-0 rounded-full object-cover ring-1 ring-white/10"
+                  />
+                ) : (
+                  <div
+                    className="w-7 h-7 rounded-full bg-gradient-to-br from-[#6D4AFF] to-[#8B5CF6] text-white flex items-center justify-center font-bold text-xs ring-1 ring-white/10 shrink-0 select-none shadow-sm"
+                    title={displayUser.email || displayUser.name}
+                  >
+                    {(displayUser.name?.[0] || displayUser.email?.[0] || "P").toUpperCase()}
+                  </div>
+                )}
+                <span className="max-w-[120px] truncate font-medium text-[#ededf0]">
+                  {displayUser.name}
+                </span>
                 <button
                   type="button"
                   onClick={handleSignOut}
@@ -161,7 +198,14 @@ export function AppShell({
                   Sign out
                 </button>
               </div>
-            ) : null}
+            ) : (
+              <a
+                href={getSignInUrl(slug)}
+                className="px-3 py-1 rounded text-xs font-medium text-white bg-[#6D4AFF] hover:bg-[#5b3ce6] transition-colors shadow-sm"
+              >
+                Sign In
+              </a>
+            )}
           </div>
         </div>
       </header>

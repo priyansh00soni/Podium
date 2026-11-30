@@ -13,13 +13,16 @@ import { Skeleton } from "@/components/Skeleton";
 import { Button } from "@/components/Button";
 import {
   getHealth,
+  getPlatformMe,
   loadRecentContests,
   ApiContest,
+  PlatformUser,
   titleFromSlug,
 } from "@/lib/api";
 
 export default function ContestsListPage() {
   const router = useRouter();
+  const [platformUser, setPlatformUser] = useState<PlatformUser | null>(null);
   const [contests, setContests] = useState<ApiContest[]>([]);
   const [slugInput, setSlugInput] = useState("");
   const [loading, setLoading] = useState(true);
@@ -31,9 +34,13 @@ export default function ContestsListPage() {
     try {
       setLoading(true);
       setError(null);
-      const health = await getHealth();
+      const [health, me] = await Promise.all([
+        getHealth(),
+        getPlatformMe(),
+      ]);
       setBackendOk(health.ok);
       setHealthMessage(health.message);
+      setPlatformUser(me);
       setContests(loadRecentContests());
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to load contests.");
@@ -54,7 +61,10 @@ export default function ContestsListPage() {
   };
 
   return (
-    <AppShell breadcrumbs={[{ label: "Contests" }]}>
+    <AppShell
+      breadcrumbs={[{ label: "Contests" }]}
+      user={platformUser ? { name: platformUser.name, email: platformUser.email, pictureUrl: platformUser.pictureUrl, role: platformUser.platformRole || "User" } : null}
+    >
       <div className="space-y-8">
         <PageHeader
           title="Contests"

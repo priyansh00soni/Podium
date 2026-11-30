@@ -40,8 +40,15 @@ export default function LeaderboardPage({
   const [secondsAgo, setSecondsAgo] = useState(0);
   const lastFetchTimeRef = useRef<number>(Date.now());
   const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const isFetchingRef = useRef<boolean>(false);
+  const contestRef = useRef<ContestDetail | null>(null);
+  const userRef = useRef<CurrentUser | null>(null);
 
   const fetchBoard = async (isInitial = false) => {
+    // Prevent overlapping requests if a previous fetch is still in flight
+    if (isFetchingRef.current) return;
+    isFetchingRef.current = true;
+
     try {
       if (isInitial) setLoading(true);
       setError(null);
@@ -49,16 +56,27 @@ export default function LeaderboardPage({
 
       rememberContest(slug);
 
+      // Only fetch contest and me on first run; subsequent refreshes only query the leaderboard
+      const needsContest = !contestRef.current;
+      const needsUser = !userRef.current;
+
       const [boardRes, contestRes, meRes] = await Promise.all([
         getLeaderboard(slug),
-        contest ? Promise.resolve(contest) : getContest(slug).catch(() => null),
-        currentUser ? Promise.resolve(currentUser) : getMe(slug).catch(() => null),
+        needsContest ? getContest(slug).catch(() => null) : Promise.resolve(contestRef.current),
+        needsUser ? getMe(slug).catch(() => null) : Promise.resolve(userRef.current),
       ]);
 
       setEntries(boardRes.data || []);
       setPublished(boardRes.published);
-      if (contestRes) setContest(contestRes);
-      if (meRes) setCurrentUser(meRes);
+
+      if (contestRes) {
+        contestRef.current = contestRes;
+        setContest(contestRes);
+      }
+      if (meRes) {
+        userRef.current = meRes;
+        setCurrentUser(meRes);
+      }
 
       lastFetchTimeRef.current = Date.now();
       setSecondsAgo(0);
@@ -69,11 +87,17 @@ export default function LeaderboardPage({
         setError(err?.message || "Failed to load leaderboard.");
       }
     } finally {
+      isFetchingRef.current = false;
       if (isInitial) setLoading(false);
     }
   };
 
   useEffect(() => {
+    // Reset cache refs on slug change
+    contestRef.current = null;
+    userRef.current = null;
+    isFetchingRef.current = false;
+
     fetchBoard(true);
 
     // Polling interval (15s) while tab is visible
